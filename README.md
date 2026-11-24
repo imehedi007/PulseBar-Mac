@@ -1,6 +1,8 @@
-# PulseBar
-
 <div align="center">
+
+<img src="screenshots/app-icon.png" width="96" height="96" alt="PulseBar App Icon" />
+
+# PulseBar
 
 **Native macOS menu bar system monitor, Spotlight-style clipboard history manager, and screenshot annotation tool.**  
 *Lightweight, high-performance, and 100% on-device. Built in Swift with SwiftUI & AppKit.*
@@ -10,10 +12,6 @@
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Intel-purple?style=flat-square)]()
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local%20%2F%20Zero%20Telemetry-green?style=flat-square)]()
 
-<br />
-
-<img src="screenshots/clipboard-history-spotlight.png" width="800" alt="PulseBar Spotlight-style Clipboard History Manager for macOS" />
-
 </div>
 
 ---
@@ -21,6 +19,12 @@
 ## At a Glance
 
 PulseBar is an all-in-one open-source macOS utility that replaces heavy background apps with a native, zero-dependency menu bar companion:
+
+<div align="center">
+  <img src="screenshots/pulsebar-collage.png" width="880" alt="PulseBar macOS All-in-One Utility Showcase Collage" />
+</div>
+
+<br />
 
 - **System Performance Monitor**: Real-time physical network throughput, CPU load, and OS kernel memory pressure.
 - **Spotlight Clipboard History (`⌘ + Shift + V`)**: Fast, multi-format clipboard manager with category tabs, live previews, and direct auto-paste.
