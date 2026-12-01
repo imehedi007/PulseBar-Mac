@@ -21,6 +21,9 @@ struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
     var previewSubtitle: String?
     var byteCount: Int?
     var imageDimensions: String?
+    fileprivate var pinned: Bool? = nil
+
+    var isPinned: Bool { pinned == true }
 
     var contentSignature: String? {
         switch type {
@@ -342,7 +345,14 @@ final class ClipboardManager {
         } else {
             items.insert(item, at: 0)
         }
-        pruneToLimit()
+        trimToLimit()
+        saveToDisk()
+    }
+
+    func togglePin(for item: ClipboardItem) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[index].pinned = items[index].isPinned ? nil : true
+        trimToLimit()
         saveToDisk()
     }
 
@@ -366,17 +376,21 @@ final class ClipboardManager {
     }
 
     func pruneToLimit() {
-        let limit = settings.preferences.clipboardLimit
-        if items.count > limit {
-            let excess = items.suffix(from: limit)
-            for item in excess {
-                if let fileName = item.imageFileName {
-                    let fileURL = imagesDirectory.appendingPathComponent(fileName)
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
+        if trimToLimit() { saveToDisk() }
+    }
+
+    @discardableResult
+    private func trimToLimit() -> Bool {
+        let excess = items.filter { !$0.isPinned }.dropFirst(settings.preferences.clipboardLimit)
+        guard !excess.isEmpty else { return false }
+        let excessIDs = Set(excess.map(\.id))
+        items.removeAll { excessIDs.contains($0.id) }
+        for item in excess {
+            if let fileURL = imageURL(for: item) {
+                try? FileManager.default.removeItem(at: fileURL)
             }
-            items.removeSubrange(limit..<items.count)
         }
+        return true
     }
 
     func restore(_ item: ClipboardItem) {

@@ -220,6 +220,93 @@ struct ClipboardTests {
         #expect(clipboard2.items.first?.textValue == "Persisted Text")
     }
 
+    @Test func pinnedImageSurvivesLimitChangesAndReloadUntilUnpinned() throws {
+        let (tempDir, settings, pasteboard) = try createTestEnvironment()
+        defer { cleanupTestEnvironment(tempDir: tempDir, settings: settings) }
+        defer { pasteboard.releaseGlobally() }
+        let clipboard = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { clipboard.shutdown() }
+
+        let image = NSImage(size: NSSize(width: 16, height: 16))
+        image.lockFocus()
+        NSColor.systemBlue.drawSwatch(in: NSRect(x: 0, y: 0, width: 16, height: 16))
+        image.unlockFocus()
+        pasteboard.clearContents()
+        try #require(pasteboard.writeObjects([image]))
+        clipboard.pollPasteboard()
+        let pinnedImage = try #require(clipboard.items.first)
+        let imageURL = try #require(clipboard.imageURL(for: pinnedImage))
+        clipboard.togglePin(for: pinnedImage)
+
+        for index in 1...55 {
+            pasteboard.clearContents()
+            try #require(pasteboard.setString("Entry \(index)", forType: .string))
+            clipboard.pollPasteboard()
+        }
+        #expect(clipboard.items.count == 51)
+        settings.update { $0.clipboardLimit = 25 }
+        clipboard.pruneToLimit()
+        #expect(clipboard.items.count == 26)
+        #expect(clipboard.items[24].textValue == "Entry 31")
+        #expect(FileManager.default.fileExists(atPath: imageURL.path))
+
+        clipboard.shutdown()
+        let reopened = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { reopened.shutdown() }
+        let restoredPin = try #require(reopened.items.first { $0.id == pinnedImage.id })
+        #expect(restoredPin.isPinned)
+        #expect(reopened.items.count == 26)
+
+        let controller = ClipboardPanelController(clipboard: reopened)
+        controller.selectedItemId = restoredPin.id
+        controller.togglePin(for: restoredPin)
+        #expect(reopened.items.count == 25)
+        #expect(!reopened.items.contains { $0.id == restoredPin.id })
+        #expect(!FileManager.default.fileExists(atPath: imageURL.path))
+        #expect(controller.selectedItemId == reopened.items.first?.id)
+    }
+
+    @Test func pinsLeadFilteredResultsAndSurviveRecopy() throws {
+        let (tempDir, settings, pasteboard) = try createTestEnvironment()
+        defer { cleanupTestEnvironment(tempDir: tempDir, settings: settings) }
+        defer { pasteboard.releaseGlobally() }
+        let clipboard = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { clipboard.shutdown() }
+
+        for (index, text) in ["Old text", "New text", "Old text"].enumerated() {
+            pasteboard.clearContents()
+            try #require(pasteboard.setString(text, forType: .string))
+            clipboard.pollPasteboard()
+            if index == 0 {
+                let item = try #require(clipboard.items.first)
+                clipboard.togglePin(for: item)
+            }
+        }
+        #expect(clipboard.items.count == 2)
+        let pinnedItem = try #require(clipboard.items.first)
+        #expect(pinnedItem.isPinned)
+
+        pasteboard.clearContents()
+        try #require(pasteboard.setString("Latest text", forType: .string))
+        clipboard.pollPasteboard()
+        let controller = ClipboardPanelController(clipboard: clipboard)
+        controller.selectedFilter = .text
+        controller.searchText = "text"
+        #expect(controller.filteredItems().map(\.textValue) == ["Old text", "Latest text", "New text"])
+        controller.searchText = "Latest"
+        #expect(controller.filteredItems().map(\.textValue) == ["Latest text"])
+
+        controller.searchText = "text"
+        controller.togglePin(for: pinnedItem)
+        #expect(controller.filteredItems().map(\.textValue) == ["Latest text", "Old text", "New text"])
+        #expect(clipboard.items.first { $0.id == pinnedItem.id }?.isPinned == false)
+
+        clipboard.shutdown()
+        let reopened = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { reopened.shutdown() }
+        #expect(reopened.items.first { $0.id == pinnedItem.id }?.isPinned == false)
+    }
+
     @Test func restoreItemToPasteboard() throws {
         let (tempDir, settings, pasteboard) = try createTestEnvironment()
         defer { cleanupTestEnvironment(tempDir: tempDir, settings: settings) }

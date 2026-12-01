@@ -632,7 +632,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .accessibilityIdentifier("ClipboardLimit")
 
-                    InfoTooltip(tooltip: "Maximum number of clipboard history items stored on disk.")
+                    InfoTooltip(tooltip: "Maximum number of unpinned clipboard items stored on disk. Pinned items are kept separately from this limit.")
                 }
 
                 VStack(alignment: .leading, spacing: 6) {

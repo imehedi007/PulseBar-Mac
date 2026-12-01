@@ -369,8 +369,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return baseItems }
-        return baseItems.filter { item in
+        let matches = query.isEmpty ? baseItems : baseItems.filter { item in
             if item.previewTitle.localizedCaseInsensitiveContains(query) { return true }
             if let sub = item.previewSubtitle, sub.localizedCaseInsensitiveContains(query) { return true }
             if let text = item.textValue, text.localizedCaseInsensitiveContains(query) { return true }
@@ -378,6 +377,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             if let files = item.filePaths, files.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
             return false
         }
+        return matches.filter(\.isPinned) + matches.filter { !$0.isPinned }
     }
 
     func selectNext() {
@@ -447,6 +447,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 icon: "doc.on.clipboard"
             )
         }
+    }
+
+    func togglePin(for item: ClipboardItem) {
+        clipboard.togglePin(for: item)
+        let items = filteredItems()
+        selectedItemId = items.first(where: { $0.id == item.id })?.id ?? items.first?.id
     }
 
     func deleteItem(_ item: ClipboardItem) {
@@ -668,7 +674,7 @@ struct ClipboardHistoryView: View {
                         controller.isShowingConfirmation = false
                     }
                 } message: {
-                    Text("Are you sure you want to delete all \(clipboard.items.count) items? This cannot be undone.")
+                    Text("Delete all \(clipboard.items.count) items, including pins? This cannot be undone.")
                 }
             }
             .fixedSize(horizontal: true, vertical: true)
@@ -787,6 +793,9 @@ struct ClipboardHistoryView: View {
                                     },
                                     onItemClick: {
                                         controller.selectedItemId = item.id
+                                    },
+                                    onTogglePin: {
+                                        controller.togglePin(for: item)
                                     },
                                     onDelete: {
                                         controller.deleteItem(item)
@@ -1265,6 +1274,7 @@ private struct ClipboardRowView: View {
     let clipboard: ClipboardManager
     let onSelect: () -> Void
     let onItemClick: () -> Void
+    let onTogglePin: () -> Void
     let onDelete: () -> Void
 
     @State private var isHovered = false
@@ -1284,7 +1294,10 @@ private struct ClipboardRowView: View {
 
             Spacer()
 
-            rowActions
+            HStack(spacing: 6) {
+                pinButton
+                rowActions
+            }
         }
         .padding(.leading, isSelected ? 6 : 10)
         .padding(.trailing, 10)
@@ -1318,6 +1331,22 @@ private struct ClipboardRowView: View {
                     .foregroundStyle(isSelected ? Color.white.opacity(0.7) : Color.secondary.opacity(0.7))
             }
         }
+    }
+
+    private var pinButton: some View {
+        Button(action: onTogglePin) {
+            Image(systemName: item.isPinned ? "pin.fill" : "pin")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(item.isPinned ? Color.accentColor : Color.secondary)
+                .frame(width: 24, height: 24)
+                .background(Color.white.opacity(isSelected ? 0.15 : 0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(item.isPinned || isHovered || isSelected ? 1 : 0.65)
+        .help(item.isPinned ? "Unpin item and return it to the history limit" : "Pin item to keep it in history")
+        .accessibilityLabel(item.isPinned ? "Unpin item" : "Pin item")
+        .accessibilityIdentifier("ClipboardPinButton")
     }
 
     @ViewBuilder
