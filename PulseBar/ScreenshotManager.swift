@@ -6,6 +6,7 @@ final class ScreenshotManager {
     private let settings: SettingsManager
     @ObservationIgnored private let hotKey: ScreenshotHotKey
     @ObservationIgnored private let overlay = ScreenshotOverlayController()
+    @ObservationIgnored private var captureTask: Task<Void, Never>?
     
     private(set) var isCapturing = false
     private(set) var lastSavedURL: URL?
@@ -71,8 +72,7 @@ final class ScreenshotManager {
             hotKey.unregister()
             touchBarController.setControlStripPresence(false)
             touchBarController.setNativeInterception(false)
-            overlay.close()
-            isCapturing = false
+            cancelCapture()
         }
     }
 
@@ -87,17 +87,28 @@ final class ScreenshotManager {
     }
 
     func startCapture() {
-        guard isEnabled, !isCapturing else { return }
+        guard canStartCapture() else { return }
+        captureTask = Task { [weak self] in
+            let capture = await ScreenshotCaptureService.captureDesktop()
+            guard !Task.isCancelled, let self else { return }
+            self.captureTask = nil
+            if let capture { self.showCapture(capture) }
+        }
+    }
+
+    private func canStartCapture() -> Bool {
+        guard isEnabled, !isCapturing, captureTask == nil else { return false }
 
         guard ScreenshotCaptureService.hasScreenCapturePermission else {
             permissionDenied = true
             ScreenshotCaptureService.requestPermission()
-            return
+            return false
         }
         permissionDenied = false
+        return true
+    }
 
-        guard let capture = ScreenshotCaptureService.captureDesktop() else { return }
-
+    private func showCapture(_ capture: ScreenshotCaptureService.DesktopCapture) {
         isCapturing = true
         overlay.show(
             capturedImage: capture.image,
@@ -107,6 +118,8 @@ final class ScreenshotManager {
     }
 
     func cancelCapture() {
+        captureTask?.cancel()
+        captureTask = nil
         overlay.close()
         isCapturing = false
     }
@@ -180,7 +193,6 @@ final class ScreenshotManager {
     func shutdown() {
         hotKey.unregister()
         touchBarController.tearDown()
-        overlay.close()
-        isCapturing = false
+        cancelCapture()
     }
 }

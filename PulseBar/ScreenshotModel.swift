@@ -2,6 +2,7 @@ import AppKit
 
 enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
     case pen = "Pen"
+    case line = "Line"
     case arrow = "Arrow"
     case rectangle = "Rectangle"
     case highlight = "Highlight"
@@ -11,11 +12,23 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
 
     var iconName: String {
         switch self {
-        case .pen: return "pencil.tip"
+        case .pen: return "pencil"
+        case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .rectangle: return "square"
         case .highlight: return "highlighter"
         case .text: return "character"
+        }
+    }
+
+    var shortcutKey: String {
+        switch self {
+        case .pen: return "p"
+        case .line: return "l"
+        case .arrow: return "a"
+        case .rectangle: return "r"
+        case .highlight: return "h"
+        case .text: return "t"
         }
     }
 }
@@ -158,6 +171,15 @@ enum ScreenshotRenderer {
             context.setLineJoin(.miter)
             let path = CGPath(roundedRect: rect, cornerWidth: 3 * scale, cornerHeight: 3 * scale, transform: nil)
             context.addPath(path)
+            context.strokePath()
+
+        case .line:
+            guard item.startPoint != item.endPoint else { return }
+            context.setStrokeColor(item.color.cgColor)
+            context.setLineWidth(strokeWidth)
+            context.setLineCap(.round)
+            context.move(to: item.startPoint)
+            context.addLine(to: item.endPoint)
             context.strokePath()
 
         case .arrow:

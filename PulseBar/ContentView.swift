@@ -258,9 +258,7 @@ struct StatusPopover: View {
                         if screenshot.isEnabled {
                             Button {
                                 onDismissPopover?()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                    screenshot.startCapture()
-                                }
+                                screenshot.startCapture()
                             } label: {
                                 HStack(spacing: 3) {
                                     Text("Capture")

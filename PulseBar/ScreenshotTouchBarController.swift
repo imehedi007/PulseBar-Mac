@@ -14,14 +14,15 @@ import AppKit
 @MainActor
 final class ScreenshotTouchBarController: NSObject {
     static let itemIdentifier = NSTouchBarItem.Identifier("com.pulsebar.controlstrip.screenshot")
+    static let nativeScreenshotBundleIdentifier = "com.apple.screencaptureui"
 
     var onTrigger: (() -> Void)?
     private var touchBarItem: NSCustomTouchBarItem?
     private(set) var isControlStripPresent = false
     private(set) var isInterceptingNative = false
 
-    private var interceptTimer: Timer?
-    private var lastInterceptTime: Date = .distantPast
+    private var nativeLaunchTimer: Timer?
+    private var nativeHandoff: Task<Void, Never>?
 
     private typealias DFRElementSetControlStripPresenceForIdentifierFunc = @convention(c) (CFString, Bool) -> Void
 
@@ -46,49 +47,75 @@ final class ScreenshotTouchBarController: NSObject {
         isInterceptingNative = enabled
 
         if enabled {
-            startNativeInterceptTimer()
+            // Launch notifications omit accessory apps such as screencaptureui.
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.checkForNativeScreenshotLaunch()
+                }
+            }
+            timer.tolerance = 0.02
+            RunLoop.main.add(timer, forMode: .common)
+            nativeLaunchTimer = timer
         } else {
-            stopNativeInterceptTimer()
+            nativeLaunchTimer?.invalidate()
+            nativeLaunchTimer = nil
+            nativeHandoff?.cancel()
+            nativeHandoff = nil
         }
-    }
-
-    private func startNativeInterceptTimer() {
-        stopNativeInterceptTimer()
-        interceptTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            self?.checkForNativeScreenshotLaunch()
-        }
-    }
-
-    private func stopNativeInterceptTimer() {
-        interceptTimer?.invalidate()
-        interceptTimer = nil
     }
 
     private func checkForNativeScreenshotLaunch() {
-        guard Date().timeIntervalSince(lastInterceptTime) > 1.0 else { return }
+        guard nativeHandoff == nil,
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.nativeScreenshotBundleIdentifier)
+                  .first(where: { !$0.isTerminated }) else { return }
 
-        // O(1) LaunchServices indexed lookup by bundle identifier instead of iterating all running apps.
-        // Note: screencaptureui has LSUIElement = 1, so NSWorkspace.didLaunchApplicationNotification
-        // does NOT post for it; direct LaunchServices lookup is required and consumes negligible CPU.
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").first else {
-            return
+        let launchers = ["com.apple.systemuiserver", "com.apple.controlstrip"]
+            .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+            .map { String($0.processIdentifier) }
+
+        nativeHandoff = Task { [weak self] in
+            // Stop the interactive session that can otherwise relaunch the native UI.
+            await Self.endNativeCaptureSession(launchedBy: launchers)
+            guard !Task.isCancelled else { return }
+            if !app.isTerminated, kill(app.processIdentifier, SIGKILL) != 0 {
+                self?.nativeHandoff = nil
+                return
+            }
+
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !app.isTerminated && ContinuousClock.now < deadline {
+                do {
+                    try await Task.sleep(for: .milliseconds(12))
+                } catch {
+                    return
+                }
+            }
+
+            // Give WindowServer a frame to remove the native overlay after the process exits.
+            if app.isTerminated {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.nativeHandoff = nil
+            if app.isTerminated { self.onTrigger?() }
         }
+    }
 
-        lastInterceptTime = Date()
-
-        // Instantly terminate native screencaptureui
-        kill(app.processIdentifier, SIGKILL)
-
-        // Terminate parent screencapture process
-        let pkill = Process()
-        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        pkill.arguments = ["-9", "-x", "screencapture"]
-        try? pkill.run()
-
-        // Launch PulseBar screenshot capture
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.onTrigger?()
-        }
+    private nonisolated static func endNativeCaptureSession(launchedBy parents: [String]) async {
+        guard !parents.isEmpty else { return }
+        await Task.detached {
+            await withCheckedContinuation { (completion: CheckedContinuation<Void, Never>) in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                process.arguments = ["-KILL", "-P", parents.joined(separator: ","), "-x", "screencapture"]
+                process.terminationHandler = { _ in completion.resume() }
+                do {
+                    try process.run()
+                } catch {
+                    completion.resume()
+                }
+            }
+        }.value
     }
 
     // MARK: - Custom Control Strip Presence
@@ -133,8 +160,8 @@ final class ScreenshotTouchBarController: NSObject {
         setNativeInterception(false)
         touchBarItem = nil
     }
-
     deinit {
-        interceptTimer?.invalidate()
+        nativeLaunchTimer?.invalidate()
+        nativeHandoff?.cancel()
     }
 }

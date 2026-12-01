@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ScreenCaptureKit
 import Testing
 @testable import PulseBar
 
@@ -71,6 +72,21 @@ struct ScreenshotTests {
         #expect(touchBar.isControlStripPresent == false)
         #expect(touchBar.isInterceptingNative == false)
         #expect(!triggered)
+    }
+
+    @MainActor @Test func captureOmitsCursorAndKeepsRetinaResolution() {
+        let size = CGSize(width: 1440, height: 900)
+        let configuration = ScreenshotCaptureService.streamCaptureConfiguration(size: size, scale: 2)
+        #expect(!configuration.showsCursor)
+        #expect(configuration.width == 2880)
+        #expect(configuration.height == 1800)
+
+        if #available(macOS 26.0, *) {
+            let screenshot = ScreenshotCaptureService.screenshotConfiguration(size: size, scale: 2)
+            #expect(!screenshot.showsCursor)
+            #expect(screenshot.width == 2880)
+            #expect(screenshot.height == 1800)
+        }
     }
 
     @Test func annotationToolsAndColors() {
@@ -267,6 +283,88 @@ struct ScreenshotTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1000)
     }
 
+    @MainActor @Test func captureHintAndToolbarFollowSelectionDrag() throws {
+        let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let context = try #require(CGContext(
+            data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try #require(context.makeImage())
+        let canvas = ScreenshotCanvasView(frame: frame, capturedImage: image, screenFrame: frame, scaleFactor: 1)
+        let hint = try #require(canvas.subviews.first { $0.accessibilityIdentifier() == "ScreenshotCaptureHint" })
+        let toolbar = try #require(canvas.subviews.compactMap { $0 as? ScreenshotToolbarHostingView }.first)
+
+        func mouseEvent(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+
+        #expect(!hint.isHidden)
+        #expect(toolbar.isHidden)
+
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 100, y: 140))
+        #expect(hint.isHidden)
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 100, y: 140))
+        #expect(canvas.selectionRect == nil)
+        #expect(!hint.isHidden)
+        #expect(toolbar.isHidden)
+
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 100, y: 140))
+        canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, x: 420, y: 340))
+        #expect(canvas.selectionRect == CGRect(x: 100, y: 140, width: 320, height: 200))
+        #expect(hint.isHidden)
+        #expect(toolbar.isHidden)
+
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 420, y: 340))
+        #expect(hint.isHidden)
+        #expect(!toolbar.isHidden)
+
+        // Grab the corner outside its visible shape without snapping it to the pointer.
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 431, y: 351))
+        canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, x: 471, y: 381))
+        #expect(canvas.selectionRect == CGRect(x: 100, y: 140, width: 360, height: 230))
+        #expect(toolbar.isHidden)
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 471, y: 381))
+        #expect(!toolbar.isHidden)
+
+        // The center of a narrow selection still accepts annotations.
+        let narrowSelection = CGRect(x: 100, y: 140, width: 18, height: 18)
+        canvas.selectionRect = narrowSelection
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 109, y: 149))
+        canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, x: 111, y: 150))
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 111, y: 150))
+        #expect(canvas.selectionRect == narrowSelection)
+        #expect(canvas.history.items.count == 1)
+    }
+
+    @Test func straightLineExportsOnlyTheSegmentBetweenItsEndpoints() throws {
+        let size = 64
+        let context = try #require(CGContext(
+            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(bounds)
+        let source = try #require(context.makeImage())
+        let line = AnnotationItem(
+            tool: .line, startPoint: CGPoint(x: 12, y: 32), endPoint: CGPoint(x: 50, y: 32),
+            points: [CGPoint(x: 12, y: 32), CGPoint(x: 30, y: 50), CGPoint(x: 50, y: 32)],
+            color: .red, strokeWidth: 3
+        )
+
+        let export = try #require(ScreenshotRenderer.composite(
+            sourceImage: source, selectionRect: bounds, desktopBounds: bounds, annotations: [line], screenScale: 1
+        ))
+        let bitmap = try #require(NSBitmapImageRep(data: export.pngData))
+        #expect(try #require(bitmap.colorAt(x: 30, y: 32)).redComponent > 0.8)
+        #expect(try #require(bitmap.colorAt(x: 30, y: 14)).redComponent < 0.1)
+        #expect(try #require(bitmap.colorAt(x: 44, y: 28)).redComponent < 0.1)
+    }
+
     @MainActor @Test func overlayKeyboardEventHandling() throws {
         // Create dummy CGImage
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -315,6 +413,14 @@ struct ScreenshotTests {
         ))
         #expect(canvas.handleKeyEvent(aEvent) == true)
         #expect(canvas.activeTool == .arrow)
+
+        let lineEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "l", charactersIgnoringModifiers: "l",
+            isARepeat: false, keyCode: 37
+        ))
+        #expect(canvas.handleKeyEvent(lineEvent))
+        #expect(canvas.activeTool == .line)
     }
 
     @Test func annotationCoordinateAlignmentWithoutVerticalShift() throws {

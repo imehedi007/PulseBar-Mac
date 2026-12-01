@@ -1,9 +1,10 @@
 import AppKit
 import CoreGraphics
+import ScreenCaptureKit
 
 @MainActor
 final class ScreenshotCaptureService {
-    typealias CGWindowListFunc = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> CGImage?
+    typealias DesktopCapture = (image: CGImage, screenFrame: CGRect, scaleFactor: CGFloat)
 
     static var hasScreenCapturePermission: Bool {
         if #available(macOS 10.15, *) {
@@ -21,29 +22,57 @@ final class ScreenshotCaptureService {
         }
     }
 
-    /// Captures the specified display or the full desktop union.
-    /// Returns the captured CGImage, the screen frame in AppKit coordinates, and the backing scale.
-    static func captureDesktop(screen: NSScreen = NSScreen.main ?? NSScreen.screens[0]) -> (image: CGImage, screenFrame: CGRect, scaleFactor: CGFloat)? {
-        let frame = screen.frame
-        let scale = screen.backingScaleFactor
-
-        // Compute CoreGraphics coordinates (where y=0 is top of primary display)
-        let primaryScreenHeight = NSScreen.screens.first?.frame.height ?? frame.height
-        let cgY = primaryScreenHeight - frame.origin.y - frame.height
-        let cgRect = CGRect(x: frame.origin.x, y: cgY, width: frame.width, height: frame.height)
-
-        if let image = captureViaCoreGraphics(rect: cgRect) {
-            return (image, frame, scale)
+    /// Captures one display at its backing resolution, without the live pointer.
+    static func captureDesktop(screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) async -> DesktopCapture? {
+        guard let screen,
+              let displayNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return nil
         }
 
-        return nil
+        let displayID = displayNumber.uint32Value
+        let frame = screen.frame
+        let scale = screen.backingScaleFactor
+        if #available(macOS 26.0, *) {
+            let configuration = screenshotConfiguration(size: frame.size, scale: scale)
+            let output = try? await SCScreenshotManager.captureScreenshot(
+                rect: CGDisplayBounds(displayID), configuration: configuration
+            )
+            if let image = output?.sdrImage {
+                return (image, frame, scale)
+            }
+            if Task.isCancelled { return nil }
+        }
+
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            return nil
+        }
+        let nativeWindows = content.windows.filter {
+            $0.owningApplication?.bundleIdentifier == ScreenshotTouchBarController.nativeScreenshotBundleIdentifier
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: nativeWindows)
+        let configuration = streamCaptureConfiguration(size: frame.size, scale: scale)
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else {
+            return nil
+        }
+        return (image, frame, scale)
     }
 
-    /// Captures via dynamic CGWindowListCreateImage (kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageBestResolution).
-    static func captureViaCoreGraphics(rect: CGRect) -> CGImage? {
-        guard let handle = dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImage") else { return nil }
-        let fn = unsafeBitCast(handle, to: CGWindowListFunc.self)
-        // 1 = kCGWindowListOptionOnScreenOnly, 0 = kCGNullWindowID, 1 = kCGWindowImageBestResolution
-        return fn(rect, 1, 0, 1)
+    static func streamCaptureConfiguration(size: CGSize, scale: CGFloat) -> SCStreamConfiguration {
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int((size.width * scale).rounded())
+        configuration.height = Int((size.height * scale).rounded())
+        configuration.showsCursor = false
+        return configuration
+    }
+
+    @available(macOS 26.0, *)
+    static func screenshotConfiguration(size: CGSize, scale: CGFloat) -> SCScreenshotConfiguration {
+        let configuration = SCScreenshotConfiguration()
+        configuration.width = Int((size.width * scale).rounded())
+        configuration.height = Int((size.height * scale).rounded())
+        configuration.dynamicRange = .sdr
+        configuration.showsCursor = false
+        return configuration
     }
 }
