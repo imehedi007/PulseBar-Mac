@@ -274,7 +274,7 @@ final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         switch activeTool {
         case .text:
             return NSCursor.iBeam
-        case .pen, .line, .arrow, .rectangle, .highlight:
+        case .pen, .line, .arrow, .rectangle, .highlight, .redact:
             return .crosshair
         }
     }
@@ -316,7 +316,7 @@ final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     private func makeToolbarView() -> ScreenshotToolbarView {
         ScreenshotToolbarView(
             activeTool: activeTool,
-            activeColor: activeColor,
+            activeColor: activeTool == .redact ? .black : activeColor,
             panelOpen: panelHosting != nil,
             onTogglePanel: { [weak self] in self?.toggleAnnotationPanel() },
             onCopy: { [weak self] in self?.performCopy() },
@@ -328,7 +328,7 @@ final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     private func makeAnnotationPanel() -> ScreenshotAnnotationPanelView {
         ScreenshotAnnotationPanelView(
             activeTool: activeTool,
-            activeColor: activeColor,
+            activeColor: activeTool == .redact ? .black : activeColor,
             canUndo: history.canUndo,
             canRedo: history.canRedo,
             onSelectTool: { [weak self] tool in self?.activeTool = tool },
@@ -479,11 +479,9 @@ final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             context.saveGState()
             context.clip(to: sel)
 
-            for item in history.items {
-                ScreenshotRenderer.draw(item: item, in: context, scale: 1.0)
-            }
-            if let current = currentAnnotation {
-                ScreenshotRenderer.draw(item: current, in: context, scale: 1.0)
+            let annotations = currentAnnotation.map { history.items + [$0] } ?? history.items
+            for item in ScreenshotRenderer.redactionsOnTop(annotations) {
+                ScreenshotRenderer.draw(item: item, in: context)
             }
 
             context.restoreGState()
@@ -641,9 +639,12 @@ final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
 
         if isDrawing {
             isDrawing = false
-            if let current = currentAnnotation {
+            if var current = currentAnnotation {
                 if current.tool == .text {
                     showTextInput(at: current.startPoint)
+                } else if current.tool == .redact {
+                    current.endPoint = convert(event.locationInWindow, from: nil)
+                    if !current.endpointBounds.isEmpty { history.add(current) }
                 } else {
                     history.add(current)
                 }
@@ -1008,6 +1009,10 @@ private struct ScreenshotAnnotationPanelView: View {
                     toolButton(.highlight)
                     toolButton(.text)
                 }
+                GridRow {
+                    toolButton(.redact, width: 286)
+                        .gridCellColumns(2)
+                }
             }
             separator
             HStack(spacing: 8) {
@@ -1030,6 +1035,7 @@ private struct ScreenshotAnnotationPanelView: View {
                     .accessibilityIdentifier("ScreenshotColor_\(color.rawValue)")
                 }
             }
+            .disabled(activeTool == .redact)
             separator
             HStack(spacing: 6) {
                 Button(action: onUndo) {
@@ -1063,7 +1069,7 @@ private struct ScreenshotAnnotationPanelView: View {
             .accessibilityHidden(true)
     }
 
-    private func toolButton(_ tool: AnnotationTool) -> some View {
+    private func toolButton(_ tool: AnnotationTool, width: CGFloat = 140) -> some View {
         Button {
             onSelectTool(tool)
         } label: {
@@ -1080,11 +1086,11 @@ private struct ScreenshotAnnotationPanelView: View {
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
-            .frame(width: 140, height: 36)
+            .frame(width: width, height: 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(ScreenshotToolbarButtonStyle(fill: activeTool == tool ? screenshotToolbarAccent : .white.opacity(0.06)))
-        .help("\(tool.rawValue) (\(tool.shortcutKey.uppercased()))")
+        .help("\(tool == .redact ? "Solid redaction" : tool.rawValue) (\(tool.shortcutKey.uppercased()))")
         .accessibilityLabel(tool.rawValue)
         .accessibilityAddTraits(activeTool == tool ? .isSelected : [])
         .accessibilityIdentifier("ScreenshotTool_\(tool.rawValue)")

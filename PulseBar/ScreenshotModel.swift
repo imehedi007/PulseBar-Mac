@@ -7,6 +7,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
     case rectangle = "Rectangle"
     case highlight = "Highlight"
     case text = "Text"
+    case redact = "Redact"
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
         case .rectangle: return "square"
         case .highlight: return "highlighter"
         case .text: return "character"
+        case .redact: return "eye.slash"
         }
     }
 
@@ -29,6 +31,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
         case .rectangle: return "r"
         case .highlight: return "h"
         case .text: return "t"
+        case .redact: return "d"
         }
     }
 }
@@ -66,6 +69,11 @@ struct AnnotationItem: Identifiable, Equatable {
     var text: String
     var color: NSColor
     var strokeWidth: CGFloat
+
+    var endpointBounds: CGRect {
+        CGRect(x: min(startPoint.x, endPoint.x), y: min(startPoint.y, endPoint.y),
+               width: abs(endPoint.x - startPoint.x), height: abs(endPoint.y - startPoint.y))
+    }
 
     init(id: UUID = UUID(), tool: AnnotationTool, startPoint: CGPoint, endPoint: CGPoint,
          points: [CGPoint] = [], text: String = "", color: NSColor, strokeWidth: CGFloat) {
@@ -121,6 +129,12 @@ final class ScreenshotAnnotationHistory {
 }
 
 enum ScreenshotRenderer {
+    static func redactionsOnTop(_ annotations: [AnnotationItem]) -> [AnnotationItem] {
+        let redactions = annotations.filter { $0.tool == .redact }
+        guard !redactions.isEmpty else { return annotations }
+        return annotations.filter { $0.tool != .redact } + redactions
+    }
+
     /// Draws an individual annotation item onto an NSGraphicsContext.
     /// Coordinates must already be translated to the selection coordinate space.
     static func draw(item: AnnotationItem, in context: CGContext, scale: CGFloat = 1.0) {
@@ -159,12 +173,7 @@ enum ScreenshotRenderer {
             context.strokePath()
 
         case .rectangle:
-            let rect = CGRect(
-                x: min(item.startPoint.x, item.endPoint.x),
-                y: min(item.startPoint.y, item.endPoint.y),
-                width: abs(item.endPoint.x - item.startPoint.x),
-                height: abs(item.endPoint.y - item.startPoint.y)
-            )
+            let rect = item.endpointBounds
             guard rect.width > 1 && rect.height > 1 else { return }
             context.setStrokeColor(item.color.cgColor)
             context.setLineWidth(strokeWidth)
@@ -172,6 +181,17 @@ enum ScreenshotRenderer {
             let path = CGPath(roundedRect: rect, cornerWidth: 3 * scale, cornerHeight: 3 * scale, transform: nil)
             context.addPath(path)
             context.strokePath()
+
+        case .redact:
+            let rect = item.endpointBounds
+            guard !rect.isEmpty else { return }
+            // Cover every touched device pixel, including fractional edges on Retina displays.
+            let pixels = context.convertToDeviceSpace(rect).integral
+            context.setShouldAntialias(false)
+            context.setBlendMode(.copy)
+            context.setAlpha(1)
+            context.setFillColor(NSColor.black.cgColor)
+            context.fill(context.convertToUserSpace(pixels))
 
         case .line:
             guard item.startPoint != item.endPoint else { return }
@@ -310,7 +330,7 @@ enum ScreenshotRenderer {
         // Annotations are in points in AppKit view coordinates.
         // Both the AppKit view and CGContext have y=0 at the bottom.
         // Convert to context coordinates (which start at 0, 0 with scaling).
-        for item in annotations {
+        for item in redactionsOnTop(annotations) {
             var scaledItem = item
             scaledItem.startPoint = CGPoint(
                 x: (item.startPoint.x - selectionRect.origin.x) * screenScale,

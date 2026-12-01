@@ -339,6 +339,93 @@ struct ScreenshotTests {
         #expect(canvas.history.items.count == 1)
     }
 
+    @MainActor @Test func solidRedactionFlattensCopyAndSaveAndSupportsUndo() throws {
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let source = try #require(CGContext(
+            data: nil, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        source.setFillColor(NSColor.red.cgColor)
+        source.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
+        let image = try #require(source.makeImage())
+        let canvas = ScreenshotCanvasView(frame: frame, capturedImage: image, screenFrame: frame, scaleFactor: 2)
+        canvas.selectionRect = CGRect(x: 5, y: 5, width: 90, height: 90)
+        canvas.activeColor = .white
+
+        func mouseEvent(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+
+        let redactKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "d", charactersIgnoringModifiers: "d",
+            isARepeat: false, keyCode: 2
+        ))
+        #expect(canvas.handleKeyEvent(redactKey))
+        #expect(canvas.activeTool == .redact)
+
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 60, y: 60))
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 60, y: 60))
+        #expect(!canvas.history.canUndo)
+
+        // Reverse drag with fractional edges. Release extends beyond the last drag event.
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, x: 42.75, y: 50.25))
+        canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, x: 26, y: 29))
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, x: 25.25, y: 28.25))
+        #expect(canvas.history.items.map(\.tool) == [.redact])
+
+        var copiedPNG: Data?
+        var copiedTIFF: Data?
+        var savedPNG: Data?
+        canvas.onCopy = { image, data in
+            copiedPNG = data
+            copiedTIFF = image.tiffRepresentation
+        }
+        canvas.onSave = { _, data in savedPNG = data }
+        canvas.performCopy()
+        canvas.performSave()
+
+        for data in [copiedPNG, copiedTIFF, savedPNG] {
+            let encoded = try #require(data)
+            let bitmap = try #require(NSBitmapImageRep(data: encoded))
+            #expect(bitmap.pixelsWide == 180)
+            #expect(bitmap.pixelsHigh == 180)
+            for y in 89..<134 {
+                for x in 40..<76 {
+                    let color = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                    #expect(color.redComponent == 0 && color.greenComponent == 0 && color.blueComponent == 0)
+                    #expect(color.alphaComponent == 1)
+                }
+            }
+            #expect(try #require(bitmap.colorAt(x: 39, y: 100)).redComponent > 0.8)
+        }
+
+        let undoKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "z", charactersIgnoringModifiers: "z",
+            isARepeat: false, keyCode: 6
+        ))
+        #expect(canvas.handleKeyEvent(undoKey))
+        canvas.performCopy()
+        let undonePNG = try #require(copiedPNG)
+        let undone = try #require(NSBitmapImageRep(data: undonePNG))
+        #expect(try #require(undone.colorAt(x: 53, y: 100)).redComponent > 0.8)
+
+        canvas.history.redo()
+        canvas.history.add(AnnotationItem(
+            tool: .line, startPoint: CGPoint(x: 18, y: 45), endPoint: CGPoint(x: 55, y: 45),
+            color: .white, strokeWidth: 4
+        ))
+        canvas.performSave()
+        let layeredPNG = try #require(savedPNG)
+        let layered = try #require(NSBitmapImageRep(data: layeredPNG))
+        #expect(try #require(layered.colorAt(x: 53, y: 100)).redComponent == 0)
+        #expect(try #require(layered.colorAt(x: 30, y: 100)).greenComponent > 0.8)
+    }
+
     @Test func straightLineExportsOnlyTheSegmentBetweenItsEndpoints() throws {
         let size = 64
         let context = try #require(CGContext(
