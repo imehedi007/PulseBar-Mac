@@ -22,7 +22,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
     var byteCount: Int?
     var imageDimensions: String?
 
-    var contentSignature: String {
+    var contentSignature: String? {
         switch type {
         case .text:
             return "text:" + (textValue ?? "")
@@ -31,7 +31,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         case .file:
             return "file:" + (filePaths?.sorted().joined(separator: "|") ?? "")
         case .image:
-            return "image:" + previewTitle + "_\(byteCount ?? 0)"
+            return nil
         }
     }
 }
@@ -330,7 +330,7 @@ final class ClipboardManager {
 
     func addItem(_ item: ClipboardItem) {
         // Deduplication: if an item with identical content already exists, bring it to the top
-        if let existingIndex = items.firstIndex(where: { $0.contentSignature == item.contentSignature }) {
+        if let existingIndex = duplicateIndex(for: item) {
             var existing = items.remove(at: existingIndex)
             existing.timestamp = Date()
             // If the incoming item created a duplicate image file, clean it up
@@ -344,6 +344,25 @@ final class ClipboardManager {
         }
         pruneToLimit()
         saveToDisk()
+    }
+
+    private func duplicateIndex(for item: ClipboardItem) -> Int? {
+        if let signature = item.contentSignature {
+            return items.firstIndex { $0.contentSignature == signature }
+        }
+
+        guard let incomingURL = imageURL(for: item),
+              let imageData = try? Data(contentsOf: incomingURL, options: .mappedIfSafe) else {
+            return nil
+        }
+        return items.firstIndex { existing in
+            guard existing.type == .image, existing.byteCount == item.byteCount,
+                  let existingURL = imageURL(for: existing),
+                  let existingData = try? Data(contentsOf: existingURL, options: .mappedIfSafe) else {
+                return false
+            }
+            return existingData == imageData
+        }
     }
 
     func pruneToLimit() {

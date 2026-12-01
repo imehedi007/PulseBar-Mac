@@ -112,6 +112,50 @@ struct ClipboardTests {
         #expect(item.filePaths == [testFile.path])
     }
 
+    @Test func imageDeduplicationUsesContentAndMatchesPersistedImages() throws {
+        let (tempDir, settings, pasteboard) = try createTestEnvironment()
+        defer { cleanupTestEnvironment(tempDir: tempDir, settings: settings) }
+        defer { pasteboard.releaseGlobally() }
+        let clipboard = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { clipboard.shutdown() }
+
+        var firstPNG = Data()
+        for index in 0..<12 {
+            let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 64, bitsPerPixel: 32
+            ))
+            let color = NSColor(deviceRed: CGFloat(index) / 12, green: 0.5, blue: 0.25, alpha: 1)
+            for y in 0..<16 {
+                for x in 0..<16 {
+                    bitmap.setColor(color, atX: x, y: y)
+                }
+            }
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            if index == 0 { firstPNG = png }
+            pasteboard.clearContents()
+            try #require(pasteboard.setData(png, forType: .png))
+            clipboard.pollPasteboard()
+        }
+
+        try #require(clipboard.items.count == 12)
+        #expect(Set(clipboard.items.compactMap(\.byteCount)).count < 12)
+        let original = try #require(clipboard.items.last)
+        clipboard.shutdown()
+
+        let reopened = ClipboardManager(settings: settings, storageDirectory: tempDir, pasteboard: pasteboard)
+        defer { reopened.shutdown() }
+        pasteboard.clearContents()
+        try #require(pasteboard.setData(firstPNG, forType: .png))
+        reopened.pollPasteboard()
+
+        #expect(reopened.items.count == 12)
+        #expect(reopened.items.first?.id == original.id)
+        let imagesDirectory = tempDir.appendingPathComponent("Images", isDirectory: true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: imagesDirectory.path).count == 12)
+    }
+
     @Test func deduplicationMovesExistingToTop() throws {
         let (tempDir, settings, pasteboard) = try createTestEnvironment()
         defer { cleanupTestEnvironment(tempDir: tempDir, settings: settings) }

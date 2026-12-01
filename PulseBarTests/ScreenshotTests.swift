@@ -225,6 +225,48 @@ struct ScreenshotTests {
         #expect(!manager.isEnabled)
     }
 
+    @MainActor @Test func screenshotsSavedInSameSecondKeepSeparateFiles() throws {
+        let name = "PulseBarScreenshotCollisionTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsManager(defaults: defaults)
+        settings.update {
+            $0.screenshotEnabled = false
+            $0.screenshotSaveDirectory = directory.path
+        }
+        let manager = ScreenshotManager(settings: settings)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = Data([1])
+        let second = Data([2])
+        let third = Data([3])
+
+        let firstURL = try #require(manager.saveScreenshot(data: first, date: date))
+        let secondURL = try #require(manager.saveScreenshot(data: second, date: date))
+        let thirdURL = try #require(manager.saveScreenshot(data: third, date: date))
+
+        #expect(firstURL.lastPathComponent == ScreenshotManager.formatFilename(date))
+        #expect(Set([firstURL, secondURL, thirdURL]).count == 3)
+        #expect(try Data(contentsOf: firstURL) == first)
+        #expect(try Data(contentsOf: secondURL) == second)
+        #expect(try Data(contentsOf: thirdURL) == third)
+        #expect(manager.lastSavedURL == thirdURL)
+
+        let stem = firstURL.deletingPathExtension().lastPathComponent
+        for suffix in 4..<1000 {
+            try first.write(to: directory.appendingPathComponent("\(stem)-\(suffix).png"))
+        }
+
+        let lastURL = try #require(manager.saveScreenshot(data: second, date: date))
+        #expect(lastURL.lastPathComponent == "\(stem)-1000.png")
+        #expect(manager.saveScreenshot(data: third, date: date) == nil)
+        #expect(manager.lastSavedURL == lastURL)
+        #expect(try Data(contentsOf: lastURL) == second)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1000)
+    }
+
     @MainActor @Test func overlayKeyboardEventHandling() throws {
         // Create dummy CGImage
         let colorSpace = CGColorSpaceCreateDeviceRGB()

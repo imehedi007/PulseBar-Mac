@@ -129,7 +129,7 @@ final class ScreenshotManager {
         }
     }
 
-    func saveScreenshot(data: Data) -> URL? {
+    func saveScreenshot(data: Data, date: Date = Date()) -> URL? {
         let directoryURL = screenshotsDirectoryURL()
         do {
             try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
@@ -137,17 +137,22 @@ final class ScreenshotManager {
             return nil
         }
 
-        let filename = Self.formatFilename(Date())
-        let fileURL = directoryURL.appendingPathComponent(filename)
-
-        do {
-            try data.write(to: fileURL)
-            lastSavedURL = fileURL
-            NSSound(named: "Purr")?.play()
-            return fileURL
-        } catch {
-            return nil
+        let baseURL = directoryURL.appendingPathComponent(Self.formatFilename(date))
+        let stem = baseURL.deletingPathExtension().lastPathComponent
+        for suffix in 1...1000 {
+            let fileURL = suffix == 1 ? baseURL : directoryURL.appendingPathComponent("\(stem)-\(suffix).png")
+            do {
+                try data.write(to: fileURL, options: .withoutOverwriting)
+                lastSavedURL = fileURL
+                NSSound(named: "Purr")?.play()
+                return fileURL
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                continue
+            } catch {
+                return nil
+            }
         }
+        return nil
     }
 
     private nonisolated static let filenameFormatter: DateFormatter = {
