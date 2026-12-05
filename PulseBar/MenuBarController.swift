@@ -5,6 +5,7 @@ import SwiftUI
 final class MenuBarController: NSObject {
     private let settings = SettingsManager()
     private let cleaning = KeyboardCleaning()
+    private let finderCut = FinderCutShortcut()
     private let clipboard: ClipboardManager
     private let clipboardPanel: ClipboardPanelController
     private let screenshot: ScreenshotManager
@@ -27,7 +28,7 @@ final class MenuBarController: NSObject {
         popover.behavior = .transient
         popover.animates = false
         popover.appearance = NSAppearance(named: .vibrantDark)
-        let hosting = NSHostingController(rootView: StatusPopover(service: service, settings: settings, cleaning: cleaning, clipboard: clipboard, screenshot: screenshot, onDismissPopover: { [weak self] in
+        let hosting = NSHostingController(rootView: StatusPopover(service: service, settings: settings, cleaning: cleaning, clipboard: clipboard, screenshot: screenshot, finderCut: finderCut, onDismissPopover: { [weak self] in
             self?.popover.performClose(nil)
         }))
         hosting.sizingOptions = [.preferredContentSize]
@@ -41,6 +42,9 @@ final class MenuBarController: NSObject {
             self?.service.configure(preferences)
             self?.clipboard.pruneToLimit()
             self?.screenshot.setEnabled(preferences.screenshotEnabled)
+            if self?.finderCut.isEnabled != preferences.finderCutEnabled {
+                self?.finderCut.setEnabled(preferences.finderCutEnabled)
+            }
         }
         cleaning.onStateChange = { [weak self] in self?.updateTitle() }
         service.onUpdate = { [weak self] in self?.updateTitle() }
@@ -50,6 +54,7 @@ final class MenuBarController: NSObject {
         center.addObserver(self, selector: #selector(endCleaning), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(didActivateApp(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         settings.refreshLoginStatus()
+        finderCut.setEnabled(settings.preferences.finderCutEnabled)
         service.restart()
     }
 
@@ -105,6 +110,7 @@ final class MenuBarController: NSObject {
 
     func shutdown() {
         cleaning.stop()
+        finderCut.stop()
         service.stop()
         clipboard.shutdown()
         screenshot.shutdown()

@@ -41,6 +41,7 @@ struct StatusPopover: View {
     let cleaning: KeyboardCleaning
     let clipboard: ClipboardManager
     let screenshot: ScreenshotManager
+    let finderCut: FinderCutShortcut
     var onDismissPopover: (() -> Void)? = nil
     @State private var showingSettings = false
 
@@ -387,6 +388,7 @@ struct StatusPopover: View {
             ScrollView(.vertical, showsIndicators: true) {
                 SettingsView(
                     settings: settings,
+                    finderCut: finderCut,
                     onUpdateScreenshotTouchBar: { enabled in
                         screenshot.setTouchBarEnabled(enabled)
                     },
@@ -542,12 +544,18 @@ private struct MetricsView: View {
 // MARK: - Organized Settings View
 struct SettingsView: View {
     let settings: SettingsManager
+    let finderCut: FinderCutShortcut
     var onUpdateScreenshotTouchBar: ((Bool) -> Void)? = nil
     var onUpdateNativeTouchBarIntercept: ((Bool) -> Void)? = nil
 
     private func binding<T>(_ keyPath: WritableKeyPath<Preferences, T>) -> Binding<T> {
         Binding(get: { settings.preferences[keyPath: keyPath] },
                 set: { value in settings.update { $0[keyPath: keyPath] = value } })
+    }
+
+    private func finderCopyBinding(_ keyPath: WritableKeyPath<FinderCopySettings, Bool>) -> Binding<Bool> {
+        Binding(get: { settings.finderCopySettings[keyPath: keyPath] },
+                set: { value in settings.updateFinderCopySettings { $0[keyPath: keyPath] = value } })
     }
 
     var body: some View {
@@ -603,7 +611,7 @@ struct SettingsView: View {
                         .foregroundStyle(.purple)
                     Text("Tools & History")
                         .font(.system(size: 12, weight: .bold))
-                    InfoTooltip(tooltip: "Configure cleaning timer, clipboard storage limit, and screenshot preferences.")
+                    InfoTooltip(tooltip: "Configure cleaning, clipboard history, screenshots, and Finder actions.")
                     Spacer()
                 }
 
@@ -685,6 +693,43 @@ struct SettingsView: View {
                         .buttonStyle(.link)
                     }
                     .padding(.leading, 18)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Finder")
+                        .font(.caption.weight(.semibold))
+                    HStack(spacing: 16) {
+                        Toggle("Copy as Path", isOn: finderCopyBinding(\.copyAsPath))
+                            .accessibilityIdentifier("FinderCopyAsPathToggle")
+                        Toggle("Copy as URL", isOn: finderCopyBinding(\.copyAsURL))
+                            .accessibilityIdentifier("FinderCopyAsURLToggle")
+                    }
+                    .font(.caption)
+                    if settings.finderCopySettingsError {
+                        Text("Could not save Finder menu settings.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    Toggle("Finder Cut (⌘X → ⌘V)", isOn: Binding(
+                        get: { finderCut.isEnabled },
+                        set: { enabled in
+                            finderCut.setEnabled(enabled)
+                            settings.update { $0.finderCutEnabled = finderCut.isEnabled }
+                        }
+                    ))
+                    .font(.caption)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("FinderCutToggle")
+
+                    if let message = finderCut.message {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.yellow)
+                        Button("Open Accessibility") { finderCut.openAccessibilitySettings() }
+                            .font(.caption2)
+                            .buttonStyle(.link)
+                    }
                 }
             }
             .padding(10)

@@ -29,6 +29,7 @@ struct Preferences: Codable, Equatable, Sendable {
     var screenshotSaveDirectory = "~/Screenshots"
     var screenshotTouchBarEnabled = false
     var screenshotNativeTouchBarInterceptEnabled = true
+    var finderCutEnabled = false
 
     init() {}
 
@@ -37,6 +38,7 @@ struct Preferences: Codable, Equatable, Sendable {
         case cpuThresholds, memoryThresholds, autoStart, cleaningDuration
         case clipboardHistoryEnabled, clipboardLimit
         case screenshotEnabled, screenshotAutoSave, screenshotSaveDirectory, screenshotTouchBarEnabled, screenshotNativeTouchBarInterceptEnabled
+        case finderCutEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +58,7 @@ struct Preferences: Codable, Equatable, Sendable {
         screenshotSaveDirectory = try values.decodeIfPresent(String.self, forKey: .screenshotSaveDirectory) ?? "~/Screenshots"
         screenshotTouchBarEnabled = try values.decodeIfPresent(Bool.self, forKey: .screenshotTouchBarEnabled) ?? false
         screenshotNativeTouchBarInterceptEnabled = try values.decodeIfPresent(Bool.self, forKey: .screenshotNativeTouchBarInterceptEnabled) ?? true
+        finderCutEnabled = try values.decodeIfPresent(Bool.self, forKey: .finderCutEnabled) ?? false
     }
 
     mutating func normalize() {
@@ -77,12 +80,16 @@ final class SettingsManager {
     private(set) var loginNeedsApproval = false
     private(set) var loginError: String?
     private(set) var loginBusy = false
+    private(set) var finderCopySettings: FinderCopySettings
+    private(set) var finderCopySettingsError = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var onChange: ((Preferences) -> Void)?
     private static let key = "PulseBar.preferences.v1"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        finderCopySettings = defaults === UserDefaults.standard
+            ? .load(from: FinderCopySettings.storageURL) : FinderCopySettings()
         // Direct-distribution builds retain preferences from the former sandbox.
         if defaults === UserDefaults.standard, defaults.data(forKey: Self.key) == nil,
            let identifier = Bundle.main.bundleIdentifier {
@@ -137,6 +144,24 @@ final class SettingsManager {
 
     func restoreDefaults() {
         update { $0 = Preferences() }
+        updateFinderCopySettings { $0 = FinderCopySettings() }
         if loginEnabled { setLoginEnabled(false) }
+    }
+
+    func updateFinderCopySettings(_ change: (inout FinderCopySettings) -> Void) {
+        var value = finderCopySettings
+        change(&value)
+        guard value != finderCopySettings else { return }
+        if defaults === UserDefaults.standard {
+            do {
+                guard let url = FinderCopySettings.storageURL else { throw CocoaError(.fileNoSuchFile) }
+                try value.save(to: url)
+            } catch {
+                finderCopySettingsError = true
+                return
+            }
+        }
+        finderCopySettings = value
+        finderCopySettingsError = false
     }
 }
